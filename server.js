@@ -5,7 +5,8 @@
 //   3) следить за общими гоблинами, кабанами и боссом: кто жив и кто кем управляет;
 //   4) держать комнаты: у каждой свой код из 4 букв, свои игроки и свой мир;
 //   5) подсказывать, кто из друзей сейчас в игре, и раздавать телефонам копию мира;
-//   6) хранить выброшенные вещи (чтобы их мог подобрать только один) и передавать монеты.
+//   6) хранить выброшенные вещи (чтобы их мог подобрать только один) и передавать монеты;
+//   7) следить за дверью логова: кто бьётся с боссом один, и кому передать зов на помощь.
 // На диск сервер ничего не пишет: на бесплатном Render файлы всё равно пропадают.
 // Ники, друзья и сохранения миров лежат в телефонах игроков.
 
@@ -402,6 +403,7 @@ function bossMessage(room, event, extra) {
     type: 'boss', ev: event, hp: boss.hp, gems: boss.gems, owner: boss.owner,
     down: boss.downUntil ? Math.max(0, (boss.downUntil - Date.now()) / 1000) : 0,
     left: secondsLeft(boss),
+    solo: boss.solo || 0, // кто запер дверь и бьётся один
     ...extra,
   };
 }
@@ -409,6 +411,7 @@ function bossMessage(room, event, extra) {
 function handleBossHit(room, player, message) {
   const boss = room.boss;
   if (!boss || boss.deadUntil) return;
+  if (boss.solo && boss.solo !== player.id) return; // идёт бой один на один
   const damage = cleanDamage(message.d);
   if (!damage) return;
 
@@ -436,6 +439,7 @@ function handleBossHit(room, player, message) {
   boss.hurters.clear();
   boss.engaged = false;
   boss.deadUntil = Date.now() + boss.respawnSec * 1000;
+  boss.solo = 0; // бой окончен: дверь снова открыта всем
   sendToWorld(room, bossMessage(room, 'die', { by: winners }));
 }
 
@@ -473,6 +477,73 @@ function tickBoss(room) {
     boss.owner = owner;
     if (owner) boss.engaged = true;
     sendToWorld(room, bossMessage(room, 'owner'));
+  }
+}
+
+// ---------- дверь логова ----------
+// За дверью: круг чуть больше арены (дверь стоит в 14 шагах от центра пещеры)
+const DOOR_EXTRA = 3;
+const SOLO_WALK_IN = 30 * 1000;  // сколько ждём, пока соло-игрок дойдёт до арены
+const SOLO_LEFT = 3 * 1000;      // вышел с арены: через столько дверь отпирается
+const CALL_PAUSE = 15 * 1000;    // не чаще одного зова за это время
+
+const behindDoor = (boss, p) => p.joined && p.state && !p.state.d &&
+  distance(p.state, boss.caveX, boss.caveZ) < boss.radius + DOOR_EXTRA;
+
+function setSolo(room, id) {
+  const boss = room.boss;
+  if ((boss.solo || 0) === id) return;
+  boss.solo = id;
+  boss.soloSince = Date.now();
+  boss.soloEntered = false;
+  boss.soloOut = 0;
+  sendToWorld(room, bossMessage(room, 'state'));
+}
+
+function handleLair(room, socket, player, message) {
+  const boss = room.boss;
+  const mode = message.mode;
+  if (!boss || !player.state || (mode !== 'solo' && mode !== 'multi')) return;
+  const answer = (extra) => send(socket, { type: 'lair', mode, ...extra });
+  // кто-то другой уже заперся
+  if (boss.solo && boss.solo !== player.id) return answer({ ok: false, why: 'solo', by: boss.solo });
+
+  if (mode === 'solo') {
+    const inside = [...room.players.values()].find((p) => p !== player && behindDoor(boss, p));
+    if (inside) return answer({ ok: false, why: 'inside', by: inside.id });
+    if (!boss.deadUntil) setSolo(room, player.id);
+    return answer({ ok: true });
+  }
+
+  // мультиплеер: отпираем свою дверь и зовём остальных
+  setSolo(room, 0);
+  const now = Date.now();
+  if (now - (player.calledAt || 0) < CALL_PAUSE) return answer({ ok: true, sent: -1 });
+  let sent = 0;
+  for (const [other, p] of room.players) {
+    if (other === socket || !p.joined || !p.state) continue;
+    send(other, { type: 'called', from: player.id });
+    sent++;
+  }
+  if (sent) player.calledAt = now;
+  answer({ ok: true, sent });
+}
+
+// отпираем дверь, если соло-игрок ушёл, упал, пропал или так и не вошёл
+function tickSolo(room) {
+  const boss = room.boss;
+  if (!boss || !boss.solo) return;
+  const now = Date.now();
+  const p = [...room.players.values()].find((q) => q.id === boss.solo);
+  if (!p || !p.state || p.state.d || now - p.seen > 20000) return setSolo(room, 0);
+  if (distance(p.state, boss.caveX, boss.caveZ) < boss.radius) {
+    boss.soloEntered = true;
+    boss.soloOut = 0;
+  } else if (boss.soloEntered) {
+    if (!boss.soloOut) boss.soloOut = now;
+    else if (now - boss.soloOut > SOLO_LEFT) setSolo(room, 0);
+  } else if (now - boss.soloSince > SOLO_WALK_IN) {
+    setSolo(room, 0);
   }
 }
 
@@ -551,6 +622,7 @@ setInterval(() => {
     tickEnemies(room);
     tickBoss(room);
     tickDrops(room);
+    tickSolo(room);
     shareSave(room);
   }
 }, 200);
@@ -678,6 +750,9 @@ wss.on('connection', (socket) => {
 
     } else if (message.type === 'take') {  // игрок хочет поднять вещь
       handleTake(room, player, message);
+
+    } else if (message.type === 'lair') {  // игрок у двери выбрал: соло или звать друзей
+      handleLair(room, socket, player, message);
 
     } else if (message.type === 'gift') {  // игрок передаёт монеты
       handleGift(room, socket, player, message);

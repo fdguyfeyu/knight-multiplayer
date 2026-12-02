@@ -10,6 +10,7 @@
 //   game.drops                что делать с общими вещами на земле
 //   game.fx(данные)           показать стрелу, заклинание или взрыв друга
 //   game.bank                 получить монеты или вернуть непринятые
+//   game.lair                 зов на помощь и ответ сервера у двери логова
 //   game.play()               начать игру (как кнопка "Начать игру")
 
 window.setupNet = function (game) {
@@ -27,6 +28,7 @@ window.setupNet = function (game) {
   let inWorld = false;     // true, когда сервер прислал состояние мира
   let bossShared = false;  // сервер ведёт общего босса
   let bossOwner = 0;       // кто сейчас водит босса
+  let bossSolo = 0;        // кто заперся с боссом один на один
   let bossRemote = null;   // что делает босс по словам хозяина
 
   // комната
@@ -148,6 +150,10 @@ window.setupNet = function (game) {
         }
       } else if (message.type === 'fx') {       // друг выстрелил или взорвал
         game.fx(message.f);
+      } else if (message.type === 'called') {   // друг зовёт на босса
+        game.lair.called(nickOf(message.from));
+      } else if (message.type === 'lair') {     // ответ на наш выбор у двери
+        game.lair.reply(message, message.by ? nickOf(message.by) : '');
       } else if (message.type === 'gift') {     // нам передали монеты
         game.bank.receive(message.n, nickOf(message.from));
       } else if (message.type === 'gifted') {   // дошли ли наши монеты
@@ -183,6 +189,7 @@ window.setupNet = function (game) {
     if (bossShared) enemies.bossOffline();
     if (wasShared) enemies.offline();
     bossShared = false;
+    bossSolo = 0;
     bossOwner = 0;
     bossRemote = null;
     owners.length = 0;
@@ -624,6 +631,7 @@ window.setupNet = function (game) {
       if (message.boss) {
         bossShared = true;
         bossOwner = message.boss.owner;
+        bossSolo = message.boss.solo || 0;
         enemies.bossState(message.boss, true, false);
       }
     } else if (!inWorld) {
@@ -656,6 +664,7 @@ window.setupNet = function (game) {
     } else if (message.type === 'boss') {  // всё важное о боссе
       if (message.owner !== bossOwner || message.ev === 'reset') bossRemote = null;
       bossOwner = message.owner;
+      bossSolo = message.solo || 0;
       if (message.ev === 'die') enemies.bossDie(message.left, message.by.includes(myId));
       else {
         if (message.ev === 'reset') enemies.bossReset();
@@ -733,6 +742,14 @@ window.setupNet = function (game) {
   }
   // кому можно передать монеты: кто сейчас в комнате и уже в игре
   const mates = () => (ready() ? [...others.keys()].map((id) => ({ id, nick: nickOf(id) })) : []);
+
+  // ---------- дверь логова ----------
+  function lair(mode) {
+    if (!ready() || !bossShared) return false;
+    socket.send(JSON.stringify({ type: 'lair', mode }));
+    return true;
+  }
+  const lairSolo = () => (inWorld && bossSolo ? { mine: bossSolo === myId, nick: nickOf(bossSolo) } : null);
 
   // ---------- что делать с чужими данными ----------
   function receive(id, state) {
@@ -834,5 +851,5 @@ window.setupNet = function (game) {
     saveProfile();
   };
 
-  return { exportProfile, importProfile, update, players, hit, remote, wake, hitBoss, boss, bossOnline, drop, take, fx, gift, mates, online: () => inWorld };
+  return { exportProfile, importProfile, update, players, hit, remote, wake, hitBoss, boss, bossOnline, drop, take, fx, gift, mates, lair, lairSolo, nickOf, online: () => inWorld };
 };
