@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex"><title>Админка Вейлора</title>
+<style>
+:root{--bg:#0f0b1c;--card:#1a1330;--line:#3a2d63;--ink:#eee6ff;--dim:#a99bd0;--gold:#e0ac3e;--red:#e04a5a;--green:#4fbf6a}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px system-ui,sans-serif}
+main{max-width:980px;margin:0 auto;padding:14px 14px 60px}h1{font-size:20px;color:var(--gold);margin:6px 0 14px}h2{font-size:15px;margin:0 0 10px;color:var(--gold)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}.stat{background:#0003;border-radius:8px;padding:10px;text-align:center}.stat b{display:block;font-size:24px}.stat span{font-size:12px;color:var(--dim)}
+button{background:#2a2050;color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:7px 11px;font:inherit;cursor:pointer}button:hover{border-color:var(--gold)}button.bad{border-color:#7a2a38;background:#3a1522}button.ok{border-color:#2d6a40}
+input{background:#0b0818;color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font:inherit;min-width:0}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.grow{flex:1}.dim{color:var(--dim);font-size:13px}
+.room{border-top:1px solid var(--line);padding:10px 0}.room:first-of-type{border-top:0}.pl{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:6px 0 6px 10px}.pl .n{min-width:110px;font-weight:600}
+.chart{display:flex;align-items:flex-end;gap:3px;height:90px}.bar{flex:1;background:linear-gradient(#8a6bff,#4a2fb0);border-radius:3px 3px 0 0;min-height:2px;position:relative}.bar i{position:absolute;bottom:100%;left:50%;transform:translateX(-50%);font:10px system-ui;color:var(--dim);font-style:normal}
+.log{max-height:230px;overflow:auto;font-size:13px}.log div{padding:3px 0;border-bottom:1px solid #ffffff10}.tag{display:inline-block;background:#0004;border:1px solid var(--line);border-radius:5px;padding:2px 7px;margin:2px;font-size:13px}.tag button{padding:0 5px;margin-left:4px;border-radius:4px}
+#login{max-width:340px;margin:18vh auto;text-align:center}#err{color:var(--red);min-height:20px}
+</style></head><body><main>
+<div id="login" class="card"><h1>Админка Вейлора</h1><div class="row"><input id="pass" type="password" placeholder="Пароль" class="grow"><button id="enter" class="ok">Войти</button></div><div id="err"></div></div>
+<div id="app" hidden>
+ <div class="row"><h1 class="grow">Админка Вейлора</h1><span class="dim" id="upd"></span><button id="out">Выйти</button></div>
+ <div class="card"><div class="grid" id="stats"></div></div>
+ <div class="card"><h2>Заходы по часам (за последние сутки)</h2><div class="chart" id="chart"></div><div class="dim" id="chartnote"></div></div>
+ <div class="card"><h2>Комнаты и игроки</h2><div id="rooms"></div></div>
+ <div class="card"><h2>Объявление всем</h2><div class="row"><input id="ann" class="grow" maxlength="120" placeholder="Например: сервер перезапустится через 5 минут"><button id="annb" class="ok">Отправить</button></div></div>
+ <div class="card"><h2>Баны</h2><div id="bans"></div><div class="dim">Баны и слова хранятся в памяти сервера: после его перезапуска они сбрасываются.</div></div>
+ <div class="card"><h2>Запрещённые слова в никах</h2><div id="words"></div><div class="row" style="margin-top:8px"><input id="word" placeholder="Новое слово" maxlength="20"><button id="wordb">Добавить</button></div></div>
+ <div class="card"><h2>Журнал</h2><div class="log" id="log"></div></div>
+</div></main>
+<script>
+const $=id=>document.getElementById(id);let pass=sessionStorage.getItem('adm')||'',timer=0;
+const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e};
+async function api(body){try{const r=await fetch('/admin/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pass,...body})});const d=await r.json();if(r.status===401||r.status===429||r.status===503){logout(d.error);return null}return d}catch(e){$('upd').textContent='нет связи с сервером';return null}}
+function logout(msg){clearInterval(timer);sessionStorage.removeItem('adm');pass='';$('app').hidden=true;$('login').hidden=false;$('err').textContent=msg||''}
+const dur=s=>s<60?s+' с':s<3600?Math.floor(s/60)+' мин':Math.floor(s/3600)+' ч '+Math.floor(s%3600/60)+' мин';
+const clock=t=>new Date(t).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+const CLS={knight:'Рыцарь',archer:'Лучница',mage:'Маг'};
+function stat(box,value,label){const d=el('div',null,'stat');d.append(el('b',value),el('span',label));box.append(d)}
+async function act(body,sure){if(sure&&!confirm(sure))return;const d=await api(body);if(d&&d.error)alert(d.error);refresh()}
+async function refresh(){const s=await api({action:'state'});if(!s)return;
+ $('upd').textContent='обновлено '+clock(s.now);
+ const st=$('stats');st.replaceChildren();stat(st,s.online,'сейчас играют');stat(st,s.rooms.filter(r=>r.players.length).length,'комнат в игре');stat(st,s.peak,'пик онлайна');
+ const day=s.hours.filter(h=>h.h>s.now-86400000).reduce((a,h)=>a+h.joins,0);stat(st,day,'заходов за сутки');stat(st,s.totalJoins,'заходов с запуска');stat(st,dur(s.uptime),'сервер работает');
+ const ch=$('chart');ch.replaceChildren();const map=new Map(s.hours.map(h=>[Math.floor(h.h/3600000),h]));const cur=Math.floor(s.now/3600000);let mx=1;for(let i=23;i>=0;i--){const h=map.get(cur-i);if(h&&h.joins>mx)mx=h.joins}
+ for(let i=23;i>=0;i--){const h=map.get(cur-i),b=el('div',null,'bar');b.style.height=((h?h.joins:0)/mx*100)+'%';b.title=new Date((cur-i)*3600000).getHours()+':00, заходов '+(h?h.joins:0)+', пик онлайна '+(h?h.peak:0);if(h&&h.joins)b.append(el('i',h.joins));ch.append(b)}
+ $('chartnote').textContent='Столбцы: заходы в игру по часам, слева старые, справа текущий час. График ведётся с запуска сервера.';
+ const rm=$('rooms');rm.replaceChildren();const live=s.rooms.filter(r=>r.players.length||r.idleSec<600);
+ if(!live.length)rm.append(el('div','Сейчас никого нет','dim'));
+ for(const r of live){const box=el('div',null,'room');const head=el('div',null,'row');head.append(el('b','Комната '+r.code),el('span',r.players.length?r.players.length+' из 4':'пуста '+dur(r.idleSec),'dim'));const sp=el('span');sp.className='grow';head.append(sp);
+  if(r.players.length){const c=el('button','Закрыть комнату','bad');c.onclick=()=>act({action:'close',code:r.code},'Отключить всех из комнаты '+r.code+'?');head.append(c)}box.append(head);
+  for(const p of r.players){const pl=el('div',null,'pl');pl.append(el('span',p.nick,'n'),el('span',(CLS[p.cls]||'')+' · '+dur(p.sinceSec),'dim'),el('span','IP '+p.ip,'dim'));const g=el('span');g.className='grow';pl.append(g);
+   const k=el('button','Выкинуть');k.onclick=()=>act({action:'kick',code:r.code,id:p.id});
+   const b1=el('button','Бан телефона','bad');b1.onclick=()=>act({action:'ban',code:r.code,id:p.id,by:'pid',reason:'админ'},'Забанить '+p.nick+'? Он не сможет входить в комнаты с этого телефона.');
+   const b2=el('button','Бан по IP','bad');b2.onclick=()=>act({action:'ban',code:r.code,id:p.id,by:'ip',reason:'админ'},'Забанить адрес '+p.ip+'? Это может задеть других людей с той же сети.');
+   pl.append(k,b1,b2);box.append(pl)}rm.append(box)}
+ const bn=$('bans');bn.replaceChildren();const all=[...s.bans.pids.map(b=>({...b,kind:'pid'})),...s.bans.ips.map(b=>({...b,kind:'ip'}))];
+ if(!all.length)bn.append(el('div','Банов нет','dim'));
+ for(const b of all){const t=el('span',null,'tag');t.append(document.createTextNode((b.kind==='ip'?'IP ':'телефон ')+b.value+(b.nick?' ('+b.nick+')':'')+' '));const u=el('button','снять');u.onclick=()=>act({action:'unban',kind:b.kind,value:b.value});t.append(u);bn.append(t)}
+ const wd=$('words');wd.replaceChildren();for(const w of s.badWords){const t=el('span',null,'tag');t.append(document.createTextNode(w+' '));const u=el('button','×');u.onclick=()=>act({action:'delword',word:w});t.append(u);wd.append(t)}
+ const lg=$('log');lg.replaceChildren();for(const e of s.log)lg.append(el('div',clock(e.t)+'  '+e.text))}
+async function login(){pass=$('pass').value;const s=await api({action:'state'});if(!s)return;sessionStorage.setItem('adm',pass);$('login').hidden=true;$('app').hidden=false;refresh();clearInterval(timer);timer=setInterval(refresh,4000)}
+$('enter').onclick=login;$('pass').onkeydown=e=>{if(e.key==='Enter')login()};$('out').onclick=()=>logout('');
+$('annb').onclick=async()=>{const t=$('ann').value.trim();if(!t)return;await act({action:'announce',text:t});$('ann').value=''};
+$('wordb').onclick=async()=>{const w=$('word').value.trim();if(!w)return;await act({action:'addword',word:w});$('word').value=''};
+if(pass){$('pass').value=pass;login()}
+</script></body></html>
